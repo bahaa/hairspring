@@ -3,111 +3,133 @@
 
 #include <HomeSpan.h>
 
+#include <Adafruit_AHTX0.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_NeoMatrix.h>
-#include <Fonts/Picopixel.h>
+#include <Fonts/TomThumb.h>
 
 #include "config.h"
 
 #include "clock.h"
 
-const uint16_t INDICATOR_COLOR = Adafruit_NeoMatrix::Color(255, 0, 0);
 constexpr int INDICATOR_X = 12;
 
-uint32_t hsv_to_rgb(float h, float s, float v);
+static uint32_t hsv_to_rgb(float h, float s, float v);
 
-Clock::Clock(const int pin)
-    : pin(pin),
-      display(Adafruit_NeoMatrix(
-          MATRIX_WIDTH, MATRIX_HEIGHT, pin,
-          NEO_MATRIX_TOP + NEO_MATRIX_RIGHT + // Orientation adjustments
-              NEO_MATRIX_COLUMNS + NEO_MATRIX_PROGRESSIVE,
-          NEO_GRB + NEO_KHZ800)),
-      timeInfo(0), color(0), brightnessValue(0) {
-    power = new Characteristic::On(true, true);
-    hue = new Characteristic::Hue(90, true);
-    saturation = new Characteristic::Saturation(60, true);
-    brightness = new Characteristic::Brightness(10, true);
-    brightness->setRange(0, 255, 1);
+Clock::Clock(Adafruit_NeoMatrix &display, Adafruit_AHTX0 &aht)
+    : display_(display), aht_(aht), humidity_(0), temp_(0), color_(0),
+      brightness_value_(0), time_info_(0), last_update_time_(0), elapsed_(0) {
 
-    color = hsv_to_rgb(hue->getVal<float>(), saturation->getVal<float>(),
-                       brightness->getVal<float>());
-    brightnessValue = brightness->getVal<float>();
+    power_ = new Characteristic::On(true, true);
+    hue_ = new Characteristic::Hue(90, true);
+    saturation_ = new Characteristic::Saturation(60, true);
+    brightness_ = new Characteristic::Brightness(10, true);
+    brightness_->setRange(0, 255, 1);
+
+    color_ = hsv_to_rgb(hue_->getVal<float>(), saturation_->getVal<float>(),
+                        brightness_->getVal<float>());
+    brightness_value_ = brightness_->getVal<float>();
+    aht_.getEvent(&humidity_, &temp_);
 }
 
 bool Clock::update() {
     const auto h =
-        hue->updated() ? hue->getNewVal<float>() : hue->getVal<float>();
-    const auto s = saturation->updated() ? saturation->getNewVal<float>()
-                                         : saturation->getVal<float>();
-    const auto v = brightness->updated() ? brightness->getNewVal<float>()
-                                         : brightness->getVal<float>();
+        hue_->updated() ? hue_->getNewVal<float>() : hue_->getVal<float>();
+    const auto s = saturation_->updated() ? saturation_->getNewVal<float>()
+                                          : saturation_->getVal<float>();
+    const auto v = brightness_->updated() ? brightness_->getNewVal<float>()
+                                          : brightness_->getVal<float>();
 
     WEBLOG("HSV = {%f, %f, %f}", h, s, v)
 
-    color = hsv_to_rgb(h, s, v);
-    brightnessValue = brightness->getVal<float>();
+    color_ = hsv_to_rgb(h, s, v);
+    brightness_value_ = brightness_->getVal<float>();
 
     return true;
 }
 
 void Clock::loop() {
+    if (unsigned long current_millis = millis();
+        current_millis - last_update_time_ >= 500) {
+        last_update_time_ = current_millis;
+        flash_ = !flash_;
+        elapsed_++;
+
+        // Read sensors every 5 seconds.
+        if (elapsed_ % 10 == 0) {
+            aht_.getEvent(&humidity_, &temp_);
+        }
+
+        // Toggle between temperature and humidity every 10 seconds.
+        if (elapsed_ % 20 == 0) {
+            hum_or_temp_ = !hum_or_temp_;
+        }
+    } else {
+        delay(1);
+        return;
+    }
+
+    update_display();
+    display_.setPassThruColor();
+    display_.setFont(nullptr);
+}
+
+void Clock::update_display() {
+    const auto foreground_color = color_;
+    constexpr auto background_color = 0;
+
     // Clear the display
-    display.setPassThruColor(0);
-    display.fillScreen(0);
-    if (!power->getVal<bool>()) {
-        display.show();
-        return;
-    }
-    display.setPassThruColor(color);
+    display_.setPassThruColor(background_color);
+    display_.fillScreen(background_color);
 
-    if (!getLocalTime(&timeInfo)) {
-        display.setCursor(0, 0);
-        display.print("Conn...");
-        display.show();
+    // If the power is off, just turn off all leds and return
+    if (!power_->getVal<bool>()) {
+        display_.show();
         return;
     }
 
-    display.setFont(nullptr);
+    display_.setPassThruColor(foreground_color);
+
+    if (!getLocalTime(&time_info_)) {
+        display_.setCursor(0, 0);
+        display_.print("Conn...");
+        display_.show();
+        return;
+    }
 
     const auto hours =
-        std::format("{:02d}", ((timeInfo.tm_hour + 11) % 12 + 1));
-    display.setCursor(0, 0);
-    display.print(hours.c_str());
+        std::format("{:02d}", ((time_info_.tm_hour + 11) % 12 + 1));
+    display_.setCursor(0, 1);
+    display_.print(hours.c_str());
 
-    const auto minutes = std::format("{:02d}", timeInfo.tm_min);
-    display.setCursor(14, 0);
-    display.print(minutes.c_str());
+    const auto minutes = std::format("{:02d}", time_info_.tm_min);
+    display_.setCursor(14, 1);
+    display_.print(minutes.c_str());
 
-    static bool flash = false;
-
-    if (flash) {
-        display.setPassThruColor(hsv_to_rgb(0, 100, brightnessValue));
-        display.drawPixel(INDICATOR_X, 2, INDICATOR_COLOR);
-        display.drawPixel(INDICATOR_X, 4, INDICATOR_COLOR);
+    if (flash_) {
+        display_.drawPixel(INDICATOR_X, 3, foreground_color);
+        display_.drawPixel(INDICATOR_X, 5, foreground_color);
     } else {
-        display.setPassThruColor(0);
-        display.drawPixel(INDICATOR_X, 2, 0);
-        display.drawPixel(INDICATOR_X, 4, 0);
+        display_.setPassThruColor(background_color);
+        display_.drawPixel(INDICATOR_X, 3, background_color);
+        display_.drawPixel(INDICATOR_X, 5, background_color);
     }
 
-    display.setPassThruColor(color);
+    display_.setPassThruColor(foreground_color);
 
-    display.setFont(&Picopixel);
-    display.setCursor(27, 6);
-    display.print(timeInfo.tm_hour >= 12 ? "PM" : "AM");
+    display_.setFont(&TomThumb);
+    display_.setCursor(26, 8);
+    display_.print(time_info_.tm_hour >= 12 ? "PM" : "AM");
 
-    display.show();
+    const auto hum_temp_str =
+        hum_or_temp_
+            ? std::format("{:02d}c", static_cast<int>(round(temp_.temperature)))
+            : std::format("{:02d}%",
+                          static_cast<int>(round(humidity_.relative_humidity)));
+    display_.setCursor(37, 8);
+    display_.print(hum_temp_str.c_str());
 
-    static unsigned long lastUpdate = 0;
-    unsigned long currentMillis = millis();
-
-    if (currentMillis - lastUpdate >= 500) {
-        lastUpdate = currentMillis;
-        flash = !flash;
-    }
-
-    display.setPassThruColor();
+    display_.show();
 }
 
 uint32_t hsv_to_rgb(const float h, const float s, const float v) {

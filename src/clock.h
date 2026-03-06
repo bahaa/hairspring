@@ -3,21 +3,26 @@
 class Clock : public Service::LightBulb {
 
   private:
-    const int pin;
+    Adafruit_NeoMatrix &display_;
+    Adafruit_AHTX0 &aht_;
 
-    Adafruit_NeoMatrix display;
+    SpanCharacteristic *power_;
+    SpanCharacteristic *hue_;
+    SpanCharacteristic *saturation_;
+    SpanCharacteristic *brightness_;
 
-    SpanCharacteristic *power;
-    SpanCharacteristic *hue;
-    SpanCharacteristic *saturation;
-    SpanCharacteristic *brightness;
-
-    uint32_t color;
-    float brightnessValue;
-    tm timeInfo;
+    sensors_event_t humidity_, temp_;
+    uint32_t color_;
+    float brightness_value_;
+    tm time_info_;
+    uint32_t last_update_time_;
+    bool flash_ = false;
+    uint32_t elapsed_;
+    bool hum_or_temp_ = false;
 
   public:
-    explicit Clock(int pin);
+    explicit Clock(Adafruit_NeoMatrix &display, Adafruit_AHTX0 &aht);
     bool update() override;
     void loop() override;
+    void update_display();
 };
