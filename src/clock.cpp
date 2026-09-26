@@ -49,7 +49,7 @@ bool Clock::update() {
 }
 
 void Clock::loop() {
-    if (unsigned long current_millis = millis();
+    if (const unsigned long current_millis = millis();
         current_millis - last_update_time_ >= 500) {
         last_update_time_ = current_millis;
         flash_ = !flash_;
